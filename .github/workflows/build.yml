@@ -1,0 +1,76 @@
+name: Build Astra Effect
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.12
+
+      - name: Extract zip & cari projek Fabric
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRACT="$RUNNER_TEMP/extracted"
+          mkdir -p "$EXTRACT"
+
+          # 1) Extract semua zip yang ada dalam repo
+          while IFS= read -r z; do
+            echo "Extract: $z"
+            unzip -q -o "$z" -d "$EXTRACT/$(basename "$z" .zip)"
+          done < <(find . -type f -iname '*.zip' -not -path './.git/*' | sort)
+
+          # 2) Cari projek (build.gradle yang guna fabric-loom): zip dulu, kemudian repo
+          BUILD_FILE="$(grep -rl --include=build.gradle --include=build.gradle.kts \
+              --exclude-dir=.git --exclude-dir=build "fabric-loom" "$EXTRACT" . 2>/dev/null | head -n 1 || true)"
+
+          if [ -z "$BUILD_FILE" ]; then
+            echo "::error::Tak jumpa projek Fabric (build.gradle dengan fabric-loom). Pastikan zip dah di-commit."
+            exit 1
+          fi
+
+          DIR="$(cd "$(dirname "$BUILD_FILE")" && pwd)"
+          echo "Projek dijumpai: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        shell: bash
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew build --no-daemon
+          else
+            echo "gradlew tak ada, guna Gradle 8.12 dari setup-gradle"
+            gradle build --no-daemon
+          fi
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra_effect
+          path: |
+            ${{ steps.find.outputs.dir }}/build/libs/*.jar
+            !${{ steps.find.outputs.dir }}/build/libs/*-sources.jar
+          if-no-files-found: error
+          
